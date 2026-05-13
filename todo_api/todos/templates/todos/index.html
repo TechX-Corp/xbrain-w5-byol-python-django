@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workshop Todos · Serverless Django</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.7/dist/cdn.min.js"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    @keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes slideout { from { opacity: 1; max-height: 80px; transform: translateX(0); } to { opacity: 0; max-height: 0; padding-top: 0; padding-bottom: 0; margin: 0; transform: translateX(20px); } }
+    .fade-in   { animation: fadein   0.25s ease-out; }
+    .slide-out { animation: slideout 0.20s ease-in forwards; overflow: hidden; }
+  </style>
+</head>
+<body class="bg-gradient-to-br from-slate-50 via-slate-100 to-slate-200 min-h-screen text-slate-900 antialiased">
+
+  <main x-data="todoApp()" x-init="load()" x-cloak class="max-w-2xl mx-auto px-4 py-12">
+
+    <!-- Header -->
+    <header class="mb-8">
+      <div class="flex items-center gap-3 mb-3">
+        <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-md">
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-3xl font-bold tracking-tight">Workshop Todos</h1>
+          <p class="text-sm text-slate-500">Django on AWS Lambda · DynamoDB · arm64</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- Stats bar -->
+    <div class="bg-white/80 backdrop-blur rounded-xl shadow-sm border border-slate-200 p-4 mb-6 grid grid-cols-3 gap-4 text-sm">
+      <!-- Latency + sparkline -->
+      <div>
+        <div class="text-slate-400 text-xs uppercase tracking-wider font-medium">Latency</div>
+        <div class="font-mono font-bold mt-0.5 flex items-baseline gap-1.5">
+          <span x-text="lastLatency"></span><span class="text-slate-400 text-xs">ms</span>
+          <span x-show="lastLatency !== '—'"
+                x-text="latencyTier.label"
+                :class="latencyTier.cls"
+                class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded tracking-wider ml-1"></span>
+        </div>
+        <div class="flex items-end gap-0.5 h-4 mt-1.5" :title="`Last ${latencyHistory.length} requests`">
+          <template x-for="(bar, i) in sparklineBars" :key="i">
+            <div :style="`height: ${bar.h}%`"
+                 :class="bar.cls"
+                 class="w-1.5 rounded-sm transition-all"></div>
+          </template>
+        </div>
+      </div>
+
+      <!-- Items breakdown -->
+      <div>
+        <div class="text-slate-400 text-xs uppercase tracking-wider font-medium">Items</div>
+        <div class="font-mono font-bold mt-0.5 flex items-baseline gap-1.5">
+          <span x-text="todos.length"></span>
+          <span x-show="nextCursor" class="text-slate-400 text-xs font-normal" title="More items available — click 'Load more'">+</span>
+        </div>
+        <div class="text-slate-400 text-[10px] mt-1.5">
+          <span x-text="activeCount"></span> active · <span x-text="doneCount"></span> done
+        </div>
+      </div>
+
+      <!-- Backend -->
+      <div>
+        <div class="text-slate-400 text-xs uppercase tracking-wider font-medium">Backend</div>
+        <div class="font-semibold flex items-center gap-1.5 mt-0.5 text-sm">
+          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span>DynamoDB</span>
+        </div>
+        <div class="text-slate-400 text-[10px] mt-1.5 font-mono">arm64 · pay-per-req</div>
+      </div>
+    </div>
+
+    <!-- Add form -->
+    <form @submit.prevent="add()" class="flex gap-2 mb-4">
+      <input
+        x-model="newTitle"
+        x-ref="titleInput"
+        type="text"
+        placeholder="What needs to be done?"
+        class="flex-1 px-4 py-3 rounded-xl border border-slate-200 bg-white focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100 outline-none transition shadow-sm placeholder-slate-400"
+        :disabled="loading"
+        maxlength="200"
+      />
+      <button type="submit"
+        class="px-6 py-3 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-medium rounded-xl shadow-sm transition active:scale-95"
+        :disabled="!newTitle.trim() || loading">
+        Add
+      </button>
+    </form>
+
+    <!-- Filter pills + bulk action -->
+    <div class="flex items-center gap-2 mb-4 flex-wrap">
+      <template x-for="f in ['all', 'active', 'done']" :key="f">
+        <button @click="filter = f"
+          :class="filter === f ? 'bg-slate-900 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'"
+          class="px-3 py-1.5 rounded-lg text-sm font-medium transition active:scale-95 capitalize">
+          <span x-text="f"></span>
+          <span class="opacity-60 ml-1 font-mono text-xs"
+                x-text="f === 'all' ? todos.length : (f === 'active' ? activeCount : doneCount)"></span>
+        </button>
+      </template>
+      <div class="flex-1"></div>
+      <button x-show="doneCount > 0"
+        @click="clearCompleted()"
+        class="text-xs text-slate-400 hover:text-red-500 transition px-2 py-1.5">
+        Clear done (<span x-text="doneCount"></span>)
+      </button>
+    </div>
+
+    <!-- Loading state (initial load only) -->
+    <div x-show="loading && todos.length === 0" class="text-center py-16">
+      <div class="inline-block w-7 h-7 border-2 border-slate-200 border-t-indigo-600 rounded-full animate-spin"></div>
+      <p class="mt-3 text-sm text-slate-400">Loading from DynamoDB…</p>
+      <p x-show="slowLoad" x-transition class="mt-1 text-xs text-amber-500">
+        cold start in progress — Django boot ~1.5s
+      </p>
+    </div>
+
+    <!-- Empty state -->
+    <div x-show="!loading && filtered.length === 0" class="text-center py-16 fade-in">
+      <svg class="w-14 h-14 mx-auto mb-3 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+      </svg>
+      <p class="text-slate-400" x-text="emptyMessage"></p>
+    </div>
+
+    <!-- List -->
+    <ul class="space-y-2">
+      <template x-for="todo in filtered" :key="todo.id">
+        <li
+          class="bg-white rounded-xl shadow-sm border border-slate-200 hover:border-slate-300 hover:shadow transition p-4 flex items-center gap-3 group fade-in"
+          :class="removingId === todo.id ? 'slide-out' : ''">
+
+          <input
+            type="checkbox"
+            :checked="todo.done"
+            @change="toggle(todo)"
+            class="w-5 h-5 rounded-md text-indigo-600 cursor-pointer focus:ring-2 focus:ring-indigo-100 border-slate-300 flex-shrink-0"
+          />
+
+          <!-- Title with inline edit -->
+          <div class="flex-1 min-w-0">
+            <input
+              x-show="editingId === todo.id"
+              x-ref="editInput"
+              x-model="editTitle"
+              @keydown.enter.prevent="commitEdit(todo)"
+              @keydown.escape="cancelEdit()"
+              @blur="commitEdit(todo)"
+              type="text"
+              maxlength="200"
+              class="w-full px-2 py-1 -mx-2 -my-1 rounded-md border border-indigo-300 bg-indigo-50/30 focus:outline-none focus:ring-2 focus:ring-indigo-100">
+            <span
+              x-show="editingId !== todo.id"
+              @dblclick="startEdit(todo)"
+              class="transition truncate block cursor-text select-none"
+              :class="todo.done ? 'line-through text-slate-400' : 'text-slate-800'"
+              x-text="todo.title"
+              title="Double-click to rename"></span>
+          </div>
+
+          <!-- Relative time -->
+          <span class="text-xs text-slate-400 hidden sm:inline whitespace-nowrap"
+                x-text="relativeTime(todo.created_at)"
+                :title="todo.created_at"></span>
+
+          <!-- ID -->
+          <span class="text-xs text-slate-300 font-mono hidden md:inline"
+                :title="`Full ID: ${todo.id}`"
+                x-text="todo.id.slice(0, 8)"></span>
+
+          <!-- Delete -->
+          <button
+            @click="remove(todo)"
+            class="text-slate-300 hover:text-red-500 hover:bg-red-50 transition rounded-lg w-8 h-8 flex items-center justify-center opacity-0 group-hover:opacity-100 flex-shrink-0"
+            title="Delete"
+            aria-label="Delete todo">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </li>
+      </template>
+    </ul>
+
+    <!-- Load more -->
+    <div x-show="nextCursor && filtered.length > 0" class="text-center mt-5">
+      <button
+        @click="loadMore()"
+        :disabled="loading"
+        class="text-sm text-slate-600 hover:text-slate-900 px-5 py-2.5 rounded-xl border border-slate-200 hover:border-slate-300 bg-white shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2">
+        <span x-show="!loading">Load more →</span>
+        <span x-show="loading" class="flex items-center gap-2">
+          <span class="inline-block w-3 h-3 border-2 border-slate-300 border-t-slate-600 rounded-full animate-spin"></span>
+          Loading…
+        </span>
+      </button>
+    </div>
+
+    <!-- Toast -->
+    <div x-show="toast"
+         x-transition:enter="transition ease-out duration-200"
+         x-transition:enter-start="opacity-0 translate-y-2"
+         x-transition:enter-end="opacity-100 translate-y-0"
+         x-transition:leave="transition ease-in duration-150"
+         x-transition:leave-start="opacity-100"
+         x-transition:leave-end="opacity-0"
+         class="fixed bottom-6 right-6 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm flex items-center gap-2 max-w-xs">
+      <svg x-show="toastKind === 'ok'" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-emerald-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+      <svg x-show="toastKind === 'err'" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-red-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.67 1.73-3L13.73 4c-.77-1.33-2.69-1.33-3.46 0L3.34 16c-.77 1.33.19 3 1.73 3z" /></svg>
+      <span x-text="toast"></span>
+    </div>
+
+    <!-- Footer -->
+    <footer class="mt-12 pt-6 border-t border-slate-200 text-xs text-slate-400 text-center space-y-1">
+      <div>Django + Mangum + AWS Lambda + DynamoDB</div>
+      <div class="font-mono">arm64 · pay-per-request · HTTP API · cursor pagination</div>
+      <div class="pt-2 text-slate-300">Tip: <kbd class="font-mono bg-slate-100 px-1 rounded">double-click</kbd> a todo to rename</div>
+    </footer>
+  </main>
+
+  <script>
+    const PAGE_SIZE = 10;
+
+    function todoApp() {
+      return {
+        // state
+        todos: [],
+        newTitle: '',
+        loading: false,
+        toast: '',
+        toastKind: 'ok',
+        lastLatency: '—',
+        slowLoad: false,
+        nextCursor: null,
+        filter: 'all',
+        editingId: null,
+        editTitle: '',
+        removingId: null,
+        latencyHistory: [],
+
+        // computed
+        get filtered() {
+          if (this.filter === 'active') return this.todos.filter(t => !t.done);
+          if (this.filter === 'done')   return this.todos.filter(t =>  t.done);
+          return this.todos;
+        },
+        get activeCount() { return this.todos.filter(t => !t.done).length; },
+        get doneCount()   { return this.todos.filter(t =>  t.done).length; },
+
+        get emptyMessage() {
+          if (this.filter === 'active') return 'No active todos. Nice work.';
+          if (this.filter === 'done')   return 'Nothing completed yet.';
+          return 'No todos yet. Add one above.';
+        },
+
+        get latencyTier() {
+          const ms = this.lastLatency;
+          if (typeof ms !== 'number') return { label: '', cls: '' };
+          if (ms > 500) return { label: 'cold', cls: 'bg-amber-100 text-amber-700' };
+          if (ms < 150) return { label: 'warm', cls: 'bg-emerald-100 text-emerald-700' };
+          return            { label: '·',    cls: 'bg-slate-100 text-slate-500' };
+        },
+
+        get sparklineBars() {
+          const slots = 12;
+          const recent = this.latencyHistory.slice(-slots);
+          while (recent.length < slots) recent.unshift(0);
+          const max = Math.max(...recent, 100);
+          return recent.map((v, i) => ({
+            h: v === 0 ? 0 : Math.max(10, (v / max) * 100),
+            cls: v === 0
+                ? 'bg-slate-100'
+                : (v > 500 ? 'bg-amber-400' : v < 150 ? 'bg-emerald-400' : 'bg-slate-300'),
+          }));
+        },
+
+        // helpers
+        relativeTime(iso) {
+          if (!iso) return '';
+          const ms = Date.now() - new Date(iso).getTime();
+          if (ms < 0) return 'just now';
+          const s = Math.floor(ms / 1000);
+          if (s < 5)    return 'just now';
+          if (s < 60)   return `${s}s ago`;
+          const m = Math.floor(s / 60);
+          if (m < 60)   return `${m}m ago`;
+          const h = Math.floor(m / 60);
+          if (h < 24)   return `${h}h ago`;
+          const d = Math.floor(h / 24);
+          if (d < 30)   return `${d}d ago`;
+          return new Date(iso).toLocaleDateString();
+        },
+
+        async req(method, path, body) {
+          this.loading = true;
+          this.slowLoad = false;
+          const slowTimer = setTimeout(() => (this.slowLoad = true), 800);
+          const t0 = performance.now();
+          try {
+            const res = await fetch(path, {
+              method,
+              headers: body ? { 'Content-Type': 'application/json' } : {},
+              body: body ? JSON.stringify(body) : null,
+            });
+            const ms = Math.round(performance.now() - t0);
+            this.lastLatency = ms;
+            this.latencyHistory.push(ms);
+            if (this.latencyHistory.length > 20) this.latencyHistory.shift();
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            if (res.status === 204) return null;
+            return await res.json();
+          } finally {
+            clearTimeout(slowTimer);
+            this.loading = false;
+            this.slowLoad = false;
+          }
+        },
+
+        flash(msg, kind = 'ok') {
+          this.toast = msg;
+          this.toastKind = kind;
+          clearTimeout(this._toastTimer);
+          this._toastTimer = setTimeout(() => (this.toast = ''), 2500);
+        },
+
+        // data
+        async load() {
+          this.todos = [];
+          this.nextCursor = null;
+          await this.loadMore();
+        },
+
+        async loadMore() {
+          try {
+            const qs = new URLSearchParams({ limit: PAGE_SIZE });
+            if (this.nextCursor) qs.set('cursor', this.nextCursor);
+            const page = await this.req('GET', `/api/todos/?${qs}`);
+            this.todos.push(...page.items);
+            this.nextCursor = page.next_cursor;
+          } catch (e) {
+            this.flash('Load failed: ' + e.message, 'err');
+          }
+        },
+
+        async add() {
+          const title = this.newTitle.trim();
+          if (!title) return;
+          try {
+            const item = await this.req('POST', '/api/todos/', { title, done: false });
+            this.todos.unshift(item);
+            this.newTitle = '';
+            this.$refs.titleInput.focus();
+            this.flash('Added');
+          } catch (e) {
+            this.flash('Add failed: ' + e.message, 'err');
+          }
+        },
+
+        async toggle(todo) {
+          const target = !todo.done;
+          try {
+            const updated = await this.req('PATCH', `/api/todos/${todo.id}/`, { done: target });
+            Object.assign(todo, updated);
+          } catch (e) {
+            this.flash('Toggle failed: ' + e.message, 'err');
+          }
+        },
+
+        async remove(todo) {
+          this.removingId = todo.id;
+          const anim = new Promise(r => setTimeout(r, 200));
+          try {
+            await Promise.all([
+              anim,
+              this.req('DELETE', `/api/todos/${todo.id}/`),
+            ]);
+            this.todos = this.todos.filter(t => t.id !== todo.id);
+            this.flash('Deleted');
+          } catch (e) {
+            await anim;
+            this.flash('Delete failed: ' + e.message, 'err');
+          } finally {
+            this.removingId = null;
+          }
+        },
+
+        // inline edit
+        startEdit(todo) {
+          this.editingId = todo.id;
+          this.editTitle = todo.title;
+          this.$nextTick(() => {
+            const el = this.$refs.editInput;
+            if (el) { el.focus(); el.select(); }
+          });
+        },
+
+        cancelEdit() {
+          this.editingId = null;
+          this.editTitle = '';
+        },
+
+        async commitEdit(todo) {
+          if (this.editingId !== todo.id) return;
+          const newTitle = this.editTitle.trim();
+          const id = this.editingId;
+          this.editingId = null;
+          if (!newTitle || newTitle === todo.title) return;
+          try {
+            const updated = await this.req('PATCH', `/api/todos/${id}/`, { title: newTitle });
+            Object.assign(todo, updated);
+            this.flash('Renamed');
+          } catch (e) {
+            this.flash('Rename failed: ' + e.message, 'err');
+          }
+        },
+
+        // bulk
+        async clearCompleted() {
+          const done = this.todos.filter(t => t.done);
+          if (done.length === 0) return;
+          if (!confirm(`Delete ${done.length} completed item(s)?`)) return;
+          let killed = 0;
+          for (const t of done) {
+            try {
+              await this.req('DELETE', `/api/todos/${t.id}/`);
+              killed++;
+            } catch (e) { /* swallow per-item; toast at end */ }
+          }
+          this.todos = this.todos.filter(t => !t.done);
+          this.flash(`Deleted ${killed} completed`);
+        },
+      };
+    }
+  </script>
+</body>
+</html>

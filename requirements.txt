@@ -1,0 +1,5 @@
+Django>=5.0,<5.2
+djangorestframework>=3.15
+mangum>=0.17
+# boto3 is provided by the Lambda Python runtime, but we add it for local dev parity.
+boto3>=1.34

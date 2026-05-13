@@ -1,0 +1,27 @@
+{
+  "version": "2.0",
+  "routeKey": "$default",
+  "rawPath": "/healthz",
+  "rawQueryString": "",
+  "headers": {
+    "host": "abc.execute-api.ap-southeast-1.amazonaws.com"
+  },
+  "requestContext": {
+    "accountId": "000000000000",
+    "apiId": "abc",
+    "domainName": "abc.execute-api.ap-southeast-1.amazonaws.com",
+    "http": {
+      "method": "GET",
+      "path": "/healthz",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "127.0.0.1",
+      "userAgent": "test-client"
+    },
+    "requestId": "test-req-1",
+    "routeKey": "$default",
+    "stage": "$default",
+    "time": "12/May/2026:00:00:00 +0000",
+    "timeEpoch": 1747008000000
+  },
+  "isBase64Encoded": false
+}

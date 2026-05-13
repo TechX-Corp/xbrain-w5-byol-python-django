@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Django Todo API on Lambda + API Gateway HTTP API + DynamoDB
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 1024
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Environment:
+      Variables:
+        DJANGO_SETTINGS_MODULE: config.settings
+        PYTHONPATH: /var/task/todo_api
+        TODO_TABLE_NAME: !Ref TodoTable
+
+Resources:
+  DjangoFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: workshop-todo-api
+      CodeUri: ./
+      Handler: config.handler.handler
+      Description: Django Todo API behind API Gateway, backed by DynamoDB
+      Tracing: Active
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TodoTable
+      Events:
+        ApiCatchAll:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TodoHttpApi
+            Path: /{proxy+}
+            Method: ANY
+            PayloadFormatVersion: '2.0'
+        ApiRoot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TodoHttpApi
+            Path: /
+            Method: ANY
+            PayloadFormatVersion: '2.0'
+
+  TodoHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - "*"
+        AllowHeaders:
+          - "*"
+
+  TodoTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: workshop-todos
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+  DjangoFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${DjangoFunction}
+      RetentionInDays: 14
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API endpoint
+    Value: !Sub https://${TodoHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  FunctionArn:
+    Description: Lambda ARN
+    Value: !GetAtt DjangoFunction.Arn
+  TableName:
+    Description: DynamoDB table name
+    Value: !Ref TodoTable
